@@ -27,16 +27,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ initialService =
     }
   }, [initialService]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
 
-    // Security check: reject if honeypot is populated (bot attack prevention)
-    if (honeypot) {
-      return;
-    }
-
-    // Input sanitization & validation
+    // Input sanitization & validation. The server repeats these checks.
     const trimmedName = formData.name.trim();
     const trimmedEmail = formData.email.trim();
     const trimmedMessage = formData.message.trim();
@@ -58,10 +53,31 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ initialService =
     }
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      setIsSubmitting(false);
+    try {
+      const response = await fetch('/api/inquiries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          email: trimmedEmail,
+          serviceType: formData.serviceType,
+          message: trimmedMessage,
+          website: honeypot,
+        }),
+      });
+
+      const payload = await response.json().catch(() => ({} as { error?: string }));
+      if (!response.ok) {
+        setErrorMessage(payload.error || 'The inquiry could not be sent. Please try again or email architecture@tristorsolutions.com.');
+        return;
+      }
+
       setSubmitted(true);
-    }, 400);
+    } catch {
+      setErrorMessage('The inquiry could not be sent. Please check your connection and try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -119,7 +135,19 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ initialService =
                 <button
                   type="button"
                   id="reset-form-btn"
-                  onClick={() => setSubmitted(false)}
+                  onClick={() => {
+                    setSubmitted(false);
+                    setFormData({
+                      name: '',
+                      email: '',
+                      company: '',
+                      serviceType: initialService || 'Distributed Systems',
+                      timeline: 'Within 1 month',
+                      message: '',
+                    });
+                    setHoneypot('');
+                    setErrorMessage('');
+                  }}
                   className="text-xs font-semibold text-black underline cursor-pointer"
                 >
                   Send another inquiry

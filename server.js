@@ -1,0 +1,247 @@
+import 'dotenv/config';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import express from 'express';
+import helmet from 'helmet';
+import mysql from 'mysql2/promise';
+import nodemailer from 'nodemailer';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const distDir = path.join(__dirname, 'dist');
+
+const SERVICE_TYPES = new Set([
+  'Distributed Systems',
+  'Cloud Infrastructure',
+  'Architecture Audits',
+  'Modernization',
+]);
+
+const RATE_WINDOW_MS = 15 * 60 * 1000;
+const RATE_MAX = 5;
+const hits = new Map();
+
+function requiredEnv(name) {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`Missing required environment variable ${name}`);
+  }
+  return value;
+}
+
+function createPool() {
+  return mysql.createPool({
+    host: requiredEnv('DB_HOST'),
+    port: Number(process.env.DB_PORT || 3306),
+    user: requiredEnv('DB_USER'),
+    password: process.env.DB_PASSWORD ?? '',
+    database: requiredEnv('DB_NAME'),
+    waitForConnections: true,
+    connectionLimit: 5,
+    charset: 'utf8mb4',
+  });
+}
+
+// Same definition as schema.sql. Safe on every startup: an existing table is left as-is.
+const CREATE_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS contact_inquiries (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Inquiry number. Newest rows have the highest id.',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'When the form was submitted, in the database server time zone.',
+  name VARCHAR(80) NOT NULL COMMENT 'Visitor name, 2 to 80 characters.',
+  email VARCHAR(120) NOT NULL COMMENT 'Visitor work email.',
+  service_type VARCHAR(80) NOT NULL COMMENT 'Focus area chosen on the form, including a service-card inquiry.',
+  message VARCHAR(1500) NOT NULL COMMENT 'System context the visitor wrote.',
+  status VARCHAR(20) NOT NULL DEFAULT 'new' COMMENT 'Owner workflow: new, read, replied, or archived. Edit this in phpMyAdmin.',
+  owner_notes VARCHAR(2000) NULL COMMENT 'Private notes for the owner. The website never writes this column.',
+  PRIMARY KEY (id),
+  KEY idx_contact_inquiries_created_at (created_at),
+  KEY idx_contact_inquiries_status (status),
+  KEY idx_contact_inquiries_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Consultation requests submitted from the tristor.ca contact form.'
+`;
+
+function clientIp(req) {
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function isRateLimited(ip) {
+  const now = Date.now();
+  const recent = (hits.get(ip) || []).filter((time) => now - time < RATE_WINDOW_MS);
+  if (recent.length >= RATE_MAX) {
+    hits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  hits.set(ip, recent);
+  return false;
+}
+
+function cleanText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function validateInquiry(body) {
+  const name = cleanText(body?.name);
+  const email = cleanText(body?.email).toLowerCase();
+  const serviceType = cleanText(body?.serviceType);
+  const message = cleanText(body?.message);
+  const honeypot = cleanText(body?.website);
+
+  if (honeypot) {
+    return {spam: true};
+  }
+
+  if (name.length < 2 || name.length > 80) {
+    return {error: 'Please provide a valid name between 2 and 80 characters.'};
+  }
+
+  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailPattern.test(email) || email.length > 120) {
+    return {error: 'Please provide a valid email address.'};
+  }
+
+  if (!SERVICE_TYPES.has(serviceType)) {
+    return {error: 'Please choose a focus area from the list.'};
+  }
+
+  if (message.length < 5 || message.length > 1500) {
+    return {error: 'Please provide a system context message (up to 1,500 characters).'};
+  }
+
+  return {inquiry: {name, email, serviceType, message}};
+}
+
+function smtpConfigured() {
+  return Boolean(process.env.SMTP_HOST && process.env.SMTP_FROM && process.env.NOTIFY_EMAIL);
+}
+
+// Optional. The form still succeeds when mail is unset or the send fails.
+async function notifyInquiry(inquiry, inquiryId) {
+  if (!smtpConfigured()) {
+    return;
+  }
+
+  const port = Number(process.env.SMTP_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: process.env.SMTP_USER
+      ? {user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD || ''}
+      : undefined,
+  });
+
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM,
+    to: process.env.NOTIFY_EMAIL,
+    replyTo: inquiry.email,
+    subject: `New consultation inquiry #${inquiryId}`,
+    text: [
+      `Inquiry #${inquiryId}`,
+      `Name: ${inquiry.name}`,
+      `Email: ${inquiry.email}`,
+      `Focus area: ${inquiry.serviceType}`,
+      '',
+      inquiry.message,
+    ].join('\n'),
+  });
+}
+
+const pool = createPool();
+
+async function ensureSchema() {
+  await pool.query(CREATE_TABLE_SQL);
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+      imgSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+    },
+  },
+}));
+app.use(express.json({limit: '8kb'}));
+
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ok: true});
+  } catch (error) {
+    console.error('Database health check failed', error);
+    res.status(503).json({ok: false});
+  }
+});
+
+app.post('/api/inquiries', async (req, res) => {
+  if (isRateLimited(clientIp(req))) {
+    res.status(429).json({error: 'Too many inquiries from this connection. Please wait a few minutes and try again.'});
+    return;
+  }
+
+  const result = validateInquiry(req.body);
+  if (result.spam) {
+    // Pretend success so automated clients do not learn about the honeypot.
+    res.status(201).json({ok: true});
+    return;
+  }
+  if (result.error) {
+    res.status(400).json({error: result.error});
+    return;
+  }
+
+  try {
+    const [insert] = await pool.execute(
+      `INSERT INTO contact_inquiries (name, email, service_type, message)
+       VALUES (?, ?, ?, ?)`,
+      [result.inquiry.name, result.inquiry.email, result.inquiry.serviceType, result.inquiry.message],
+    );
+    const inquiryId = insert.insertId;
+    try {
+      await notifyInquiry(result.inquiry, inquiryId);
+    } catch (error) {
+      console.error(`Inquiry ${inquiryId} was stored, but the notification email failed`, error);
+    }
+    res.status(201).json({ok: true, id: inquiryId});
+  } catch (error) {
+    console.error('Failed to store inquiry', error);
+    res.status(503).json({error: 'The inquiry could not be saved. Please try again or email architecture@tristorsolutions.com.'});
+  }
+});
+
+app.use(express.static(distDir, {
+  index: false,
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('index.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
+
+app.get(/^(?!\/api\/).*/, (_req, res) => {
+  res.sendFile(path.join(distDir, 'index.html'));
+});
+
+const port = Number(process.env.PORT || 3001);
+
+try {
+  await ensureSchema();
+  console.log('Database schema is ready');
+} catch (error) {
+  console.error('Could not prepare the database schema. The site will start, and form submissions will fail until the database is reachable.', error);
+}
+
+app.listen(port, '0.0.0.0', () => {
+  console.log(`Tristor site listening on ${port}`);
+});
