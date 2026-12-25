@@ -308,15 +308,40 @@ app.get(/^(?!\/api\/).*/, (_req, res) => {
   res.sendFile(path.join(distDir, 'index.html'));
 });
 
-const port = Number(process.env.PORT || 3001);
+function startListening() {
+  const rawPort = process.env.PORT;
+  const onListening = () => {
+    console.log(`Tristor site listening on ${rawPort || '3001'}`);
+  };
 
-try {
-  await ensureSchema();
-  console.log('Database schema is ready');
-} catch (error) {
-  console.error('Could not prepare the database schema. The site will start, and form submissions will fail until the database is reachable.', error);
+  // LiteSpeed may pass a TCP port or a Unix socket path in PORT.
+  const server = rawPort && !/^\d+$/.test(rawPort)
+    ? app.listen(rawPort, onListening)
+    : app.listen(rawPort ? Number(rawPort) : 3001, '0.0.0.0', onListening);
+
+  server.on('error', (error) => {
+    console.error('Server failed to listen', error);
+  });
+
+  return server;
 }
 
-app.listen(port, '0.0.0.0', () => {
-  console.log(`Tristor site listening on ${port}`);
+async function prepareDatabase() {
+  try {
+    await ensureSchema();
+    console.log('Database schema is ready');
+  } catch (error) {
+    console.error('Could not prepare the database schema. The site is listening, and form submissions will fail until the database is reachable.', error);
+  }
+}
+
+// Hostinger loads this file with require(). A top-level await would make that
+// fail with ERR_REQUIRE_ASYNC_MODULE, so startup stays inside main().
+async function main() {
+  startListening();
+  await prepareDatabase();
+}
+
+main().catch((error) => {
+  console.error('Startup failed', error);
 });
