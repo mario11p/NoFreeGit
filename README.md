@@ -1,20 +1,41 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Tristor Solutions
 
-# Run and deploy your AI Studio app
+Marketing site for [tristor.ca](https://tristor.ca/). The contact form stores consultation inquiries in MySQL or MariaDB.
 
-This contains everything you need to run your app locally.
+## Run locally
 
-View your app in AI Studio: https://ai.studio/apps/d662263d-ffec-409e-a929-72f12d9301e4
+**Prerequisites:** Node.js 22 and a MySQL or MariaDB database.
 
-## Run Locally
+1. Install dependencies: `npm install`
+2. Copy `env.example` to `.env` and set either `DATABASE_URL` or the `DB_*` variables.
+3. Build the site: `npm run build`
+4. Start the server: `npm start`
 
-**Prerequisites:**  Node.js
+The server listens on `PORT`, or `3001` when `PORT` is unset. It serves the `dist` build and `POST /api/inquiries`.
 
+For front-end work, run `node server.js` and, in a second terminal, `npm run dev`. Vite proxies `/api` to `http://127.0.0.1:3001`.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Database connection
+
+Set one of these. Do not commit real passwords.
+
+- `DATABASE_URL` — used when it is set. Form: `mysql://USER:PASSWORD@HOST:3306/DATABASE`. Percent-encode `@`, `:`, `/`, and `%` in the user and password. The server URL-decodes those parts.
+- `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` — used only when `DATABASE_URL` is not set.
+
+Hostinger's database wizard sets `DATABASE_URL` only, for example `mysql://USER:PASSWORD@127.0.0.1:3306/DATABASE`. Leave that variable as Hostinger created it.
+
+Import `schema.sql` in phpMyAdmin after selecting the site database. The server also creates `contact_inquiries` on startup if the table is missing.
+
+## Hostinger
+
+Deploy as an Express app on Node.js 22.x:
+
+| Setting | Value |
+| --- | --- |
+| Application type | `express` |
+| Build script | `build` |
+| Entry file | `server.js` |
+| Output directory | leave blank |
+| Package manager | `npm` |
+
+Hostinger sets `PORT`. The database wizard sets `DATABASE_URL`. Optional inquiry email uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `NOTIFY_EMAIL`. The form still saves when those are empty.

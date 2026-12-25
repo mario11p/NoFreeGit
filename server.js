@@ -28,13 +28,88 @@ function requiredEnv(name) {
   return value;
 }
 
-function createPool() {
-  return mysql.createPool({
+// decodeURIComponent throws on a lone "%". Keep the raw text in that case
+// so a password that was not percent-encoded can still be used.
+function decodeUrlPart(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+// mysql://user:password@host:port/database
+// The password may contain @, :, /, or %. Hostinger percent-encodes those;
+// this also accepts them raw by splitting on the last @.
+function parseDatabaseUrl(raw) {
+  const trimmed = raw.trim();
+  const scheme = trimmed.match(/^(mysql|mysql2|mariadb):\/\/(.*)$/i);
+  if (!scheme) {
+    throw new Error('DATABASE_URL must start with mysql://');
+  }
+
+  const rest = scheme[2];
+  const at = rest.lastIndexOf('@');
+  if (at <= 0) {
+    throw new Error('DATABASE_URL must include a user and host');
+  }
+
+  const userinfo = rest.slice(0, at);
+  const hostPart = rest.slice(at + 1);
+  const colon = userinfo.indexOf(':');
+  const user = decodeUrlPart(colon === -1 ? userinfo : userinfo.slice(0, colon));
+  const password = colon === -1 ? '' : decodeUrlPart(userinfo.slice(colon + 1));
+
+  const slash = hostPart.indexOf('/');
+  const hostPort = slash === -1 ? hostPart : hostPart.slice(0, slash);
+  const database = slash === -1 ? '' : decodeUrlPart(hostPart.slice(slash + 1).split('?')[0]);
+
+  let host = hostPort;
+  let port = 3306;
+  if (hostPort.startsWith('[')) {
+    const end = hostPort.indexOf(']');
+    if (end === -1) {
+      throw new Error('DATABASE_URL has an invalid host');
+    }
+    host = hostPort.slice(1, end);
+    if (hostPort[end + 1] === ':') {
+      port = Number(hostPort.slice(end + 2));
+    }
+  } else {
+    const portColon = hostPort.lastIndexOf(':');
+    if (portColon !== -1) {
+      host = hostPort.slice(0, portColon);
+      port = Number(hostPort.slice(portColon + 1));
+    }
+  }
+
+  if (!user || !host || !database) {
+    throw new Error('DATABASE_URL must include user, host, and database name');
+  }
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error('DATABASE_URL has an invalid port');
+  }
+
+  return {host, port, user, password, database};
+}
+
+function databaseConfig() {
+  if (process.env.DATABASE_URL) {
+    return parseDatabaseUrl(process.env.DATABASE_URL);
+  }
+
+  return {
     host: requiredEnv('DB_HOST'),
     port: Number(process.env.DB_PORT || 3306),
     user: requiredEnv('DB_USER'),
     password: process.env.DB_PASSWORD ?? '',
     database: requiredEnv('DB_NAME'),
+  };
+}
+
+function createPool() {
+  return mysql.createPool({
+    ...databaseConfig(),
     waitForConnections: true,
     connectionLimit: 5,
     charset: 'utf8mb4',
