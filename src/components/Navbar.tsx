@@ -1,13 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { Menu, X } from 'lucide-react';
-import { NAV_ITEMS } from '../data/content';
+import type { SiteContent } from '../site';
 
 interface NavbarProps {
+  content: SiteContent;
   activeSection: string;
   onNavigate: (sectionId: string) => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ activeSection, onNavigate }) => {
+export const Navbar: React.FC<NavbarProps> = ({ content, activeSection, onNavigate }) => {
+  const navItems = [
+    { id: 'nav-services', label: content.nav.servicesLabel, href: '#services' },
+    { id: 'nav-about', label: content.nav.aboutLabel, href: '#about' },
+    { id: 'nav-contact', label: content.nav.contactLabel, href: '#contact' },
+  ];
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -44,15 +50,19 @@ export const Navbar: React.FC<NavbarProps> = ({ activeSection, onNavigate }) => 
             onClick={(e) => handleLinkClick(e, '#hero')}
             className="flex items-center gap-2 group focus:outline-none"
           >
-            <span className="w-2.5 h-2.5 bg-black rounded-[2px]" />
-            <span className="text-base font-bold tracking-tight text-black font-display">
-              TRISTOR
+            {content.brand.logoMediaId ? (
+              <img src={`/media/${content.brand.logoMediaId}`} alt="" className="h-7 w-7 object-contain" />
+            ) : (
+              <span className="site-accent-bg w-2.5 h-2.5 rounded-[2px]" />
+            )}
+            <span className="text-base font-bold tracking-tight font-display">
+              {content.brand.shortName}
             </span>
           </a>
 
           {/* Desktop Navigation */}
           <nav id="desktop-nav" aria-label="Primary Navigation" className="hidden md:flex items-center gap-8">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const targetId = item.href.replace('#', '');
               const isActive = activeSection === targetId;
               return (
@@ -79,9 +89,9 @@ export const Navbar: React.FC<NavbarProps> = ({ activeSection, onNavigate }) => 
               id="nav-cta-btn"
               href="#contact"
               onClick={(e) => handleLinkClick(e, '#contact')}
-              className="text-xs font-semibold px-4 py-2 bg-black text-white rounded-full hover:bg-neutral-800 transition-colors"
+              className="site-accent-bg text-xs font-semibold px-4 py-2 text-white rounded-full hover:opacity-90 transition-colors"
             >
-              Consultation
+              {content.nav.ctaLabel}
             </a>
           </div>
 
@@ -107,7 +117,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activeSection, onNavigate }) => 
           id="mobile-nav-panel"
           className="md:hidden border-b border-neutral-200 bg-white px-6 py-4 space-y-3 shadow-sm"
         >
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const targetId = item.href.replace('#', '');
             const isActive = activeSection === targetId;
             return (
@@ -129,9 +139,9 @@ export const Navbar: React.FC<NavbarProps> = ({ activeSection, onNavigate }) => 
               id="mobile-nav-cta-btn"
               href="#contact"
               onClick={(e) => handleLinkClick(e, '#contact')}
-              className="block text-center text-xs font-semibold px-4 py-2.5 bg-black text-white rounded-full"
+              className="site-accent-bg block text-center text-xs font-semibold px-4 py-2.5 text-white rounded-full"
             >
-              Consultation
+              {content.nav.ctaLabel}
             </a>
           </div>
         </div>
