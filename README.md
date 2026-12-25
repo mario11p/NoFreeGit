@@ -24,7 +24,24 @@ Set one of these. Do not commit real passwords.
 
 Hostinger's database wizard sets `DATABASE_URL` only, for example `mysql://USER:PASSWORD@127.0.0.1:3306/DATABASE`. Leave that variable as Hostinger created it.
 
-Import `schema.sql` in phpMyAdmin after selecting the site database. The server also creates `contact_inquiries` on startup if the table is missing.
+Import `schema.sql` in phpMyAdmin after selecting the site database. The server also creates any missing tables on startup, and seeds the current site text the first time those tables are empty.
+
+## Admin
+
+Open `/admin`. There is no default password.
+
+1. Set `ADMIN_SETUP_TOKEN` to a long random value in the host environment.
+2. Restart the app.
+3. Open `/admin/setup`, enter that setup code, and choose the owner email and password.
+4. Sign in at `/admin`.
+
+If the password is forgotten and email is not configured:
+
+1. Set a new `ADMIN_SETUP_TOKEN`.
+2. In phpMyAdmin, delete all rows from `admin_sessions`, then all rows from `admin_users`.
+3. Open `/admin/setup` and create the account again.
+
+Uploaded images are stored in the `site_media` table, not in the app folder, so a redeploy does not remove them.
 
 ## Hostinger
 
@@ -38,4 +55,4 @@ Deploy as an Express app on Node.js 22.x:
 | Output directory | leave blank |
 | Package manager | `npm` |
 
-Hostinger sets `PORT`. The database wizard sets `DATABASE_URL`. Optional inquiry email uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `NOTIFY_EMAIL`. The form still saves when those are empty.
+Hostinger sets `PORT`. The database wizard sets `DATABASE_URL`. Set `ADMIN_SETUP_TOKEN` before the first visit to `/admin/setup`. Optional inquiry email uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `NOTIFY_EMAIL`. The form still saves when those are empty.

@@ -1,20 +1,18 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import express from 'express';
 import helmet from 'helmet';
 import mysql from 'mysql2/promise';
 import nodemailer from 'nodemailer';
+import {registerAdminRoutes} from './server/admin.js';
+import {ensureAuthTables} from './server/auth.js';
+import {ensureContentTables, escapeHtml, loadPublicContent, seedContent} from './server/content.js';
+import {DEFAULT_SERVICES, FONT_CHOICES} from './server/seed.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(__dirname, 'dist');
-
-const SERVICE_TYPES = new Set([
-  'Distributed Systems',
-  'Cloud Infrastructure',
-  'Architecture Audits',
-  'Modernization',
-]);
 
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_MAX = 5;
@@ -155,7 +153,7 @@ function cleanText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function validateInquiry(body) {
+function validateInquiry(body, allowedServices) {
   const name = cleanText(body?.name);
   const email = cleanText(body?.email).toLowerCase();
   const serviceType = cleanText(body?.serviceType);
@@ -175,7 +173,7 @@ function validateInquiry(body) {
     return {error: 'Please provide a valid email address.'};
   }
 
-  if (!SERVICE_TYPES.has(serviceType)) {
+  if (!allowedServices.has(serviceType)) {
     return {error: 'Please choose a focus area from the list.'};
   }
 
@@ -226,6 +224,48 @@ const pool = createPool();
 
 async function ensureSchema() {
   await pool.query(CREATE_TABLE_SQL);
+  await ensureContentTables(pool);
+  await ensureAuthTables(pool);
+  await seedContent(pool);
+}
+
+async function currentServiceTitles() {
+  try {
+    const content = await loadPublicContent(pool);
+    return new Set(content.services.map((service) => service.title));
+  } catch (error) {
+    console.error('Could not load services for inquiry validation', error);
+    return new Set(DEFAULT_SERVICES.map((service) => service.title));
+  }
+}
+
+async function publicContentOrSeed() {
+  try {
+    return await loadPublicContent(pool);
+  } catch (error) {
+    console.error('Could not load site content', error);
+    return null;
+  }
+}
+
+async function sendIndex(res) {
+  const htmlPath = path.join(distDir, 'index.html');
+  let html = await fs.promises.readFile(htmlPath, 'utf8');
+  const content = await publicContentOrSeed();
+  if (content) {
+    const font = FONT_CHOICES[content.design.font] || FONT_CHOICES.current;
+    html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtml(content.seo.title)}</title>`);
+    html = html.replace(/(<meta name="description" content=")[^"]*(")/, `$1${escapeHtml(content.seo.description)}$2`);
+    html = html.replace(/(<meta property="og:title" content=")[^"]*(")/, `$1${escapeHtml(content.seo.title)}$2`);
+    html = html.replace(/(<meta property="og:description" content=")[^"]*(")/, `$1${escapeHtml(content.seo.description)}$2`);
+    if (font.href) {
+      html = html.replace(/<link href="https:\/\/fonts\.googleapis\.com\/css2\?[^"]+" rel="stylesheet">/, `<link href="${font.href}" rel="stylesheet">`);
+    }
+    const style = `<style>:root{--site-accent:${content.design.accent};--site-bg:${content.design.background};--site-text:${content.design.text};--font-sans:${font.sans};--font-display:${font.display};}body{background:var(--site-bg);color:var(--site-text);}</style>`;
+    html = html.replace('</head>', `${style}</head>`);
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('html').send(html);
 }
 
 const app = express();
@@ -247,7 +287,7 @@ app.use(helmet({
     },
   },
 }));
-app.use(express.json({limit: '8kb'}));
+app.use(express.json({limit: '3mb'}));
 
 app.get('/api/health', async (_req, res) => {
   try {
@@ -265,7 +305,7 @@ app.post('/api/inquiries', async (req, res) => {
     return;
   }
 
-  const result = validateInquiry(req.body);
+  const result = validateInquiry(req.body, await currentServiceTitles());
   if (result.spam) {
     // Pretend success so automated clients do not learn about the honeypot.
     res.status(201).json({ok: true});
@@ -295,6 +335,53 @@ app.post('/api/inquiries', async (req, res) => {
   }
 });
 
+app.get('/api/content', async (_req, res) => {
+  const content = await publicContentOrSeed();
+  if (!content) {
+    res.status(503).json({error: 'Site content is unavailable.'});
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json(content);
+});
+
+app.get('/content.js', async (_req, res) => {
+  const content = await publicContentOrSeed();
+  const payload = JSON.stringify(content || {}).replace(/</g, '\\u003c');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('application/javascript').send(`window.__TRISTOR_CONTENT__=${payload};`);
+});
+
+app.get('/media/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    res.status(404).end();
+    return;
+  }
+  try {
+    const [rows] = await pool.execute('SELECT mime, sha256, bytes FROM site_media WHERE id = ? LIMIT 1', [id]);
+    if (!rows[0]) {
+      res.status(404).end();
+      return;
+    }
+    const etag = `"${rows[0].sha256}"`;
+    if (req.get('if-none-match') === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader('Content-Type', rows[0].mime);
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(rows[0].bytes);
+  } catch (error) {
+    console.error('Media read failed', error);
+    res.status(503).end();
+  }
+});
+
+registerAdminRoutes(app, pool);
+
 app.use(express.static(distDir, {
   index: false,
   setHeaders(res, filePath) {
@@ -304,8 +391,13 @@ app.use(express.static(distDir, {
   },
 }));
 
-app.get(/^(?!\/api\/).*/, (_req, res) => {
-  res.sendFile(path.join(distDir, 'index.html'));
+app.get(/^(?!\/api\/|\/media\/|\/content\.js).*/, async (_req, res) => {
+  try {
+    await sendIndex(res);
+  } catch (error) {
+    console.error('Could not render the site', error);
+    res.status(500).send('The site could not be loaded.');
+  }
 });
 
 function startListening() {

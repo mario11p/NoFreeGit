@@ -19,6 +19,8 @@ export default defineConfig(() => {
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       proxy: {
         '/api': 'http://127.0.0.1:3001',
+        '/media': 'http://127.0.0.1:3001',
+        '/content.js': 'http://127.0.0.1:3001',
       },
     },
   };
