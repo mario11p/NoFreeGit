@@ -7,8 +7,16 @@
 
 body {
   font-family: var(--font-sans);
-  color: #000000;
-  background-color: #ffffff;
+  color: var(--site-text, #000000);
+  background-color: var(--site-bg, #ffffff);
+}
+
+.site-accent-bg {
+  background-color: var(--site-accent, #000000);
+}
+
+.site-accent-text {
+  color: var(--site-accent, #000000);
 }
 
 h1, h2, h3, h4, .font-display {
